@@ -34,5 +34,7 @@ const salesOrderSchema = new mongoose.Schema({
 
 salesOrderSchema.index({ leadId: 1 }, { unique: true, partialFilterExpression: { leadId: { $type: 'objectId' } } });
 salesOrderSchema.index({ createdBy: 1, createdAt: -1 });
+salesOrderSchema.index({ createdBy: 1, orderDate: -1 });
+salesOrderSchema.index({ orderDate: -1 });
 
 export default mongoose.model('SalesOrder', salesOrderSchema);

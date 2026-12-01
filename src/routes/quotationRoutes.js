@@ -1,16 +1,27 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
+import multer from 'multer';
+import nodemailer from 'nodemailer';
 import Quotation from '../models/Quotation.js';
 import QuotationCounter from '../models/QuotationCounter.js';
 import Product from '../models/Product.js';
 import Lead from '../models/Lead.js';
 import SalesOrder from '../models/SalesOrder.js';
-import { requireAuth, requirePermission } from '../middleware/auth.js';
+import { requireAuth, requireAnyPermission, requirePermission } from '../middleware/auth.js';
 import { createSalesOrderForQuotation } from '../services/salesOrders.js';
+import { getEffectiveSmtpSettings } from '../services/smtpSettings.js';
 
 const router = Router();
 const isAdmin = (user) => [1, 3].includes(user.role);
 const statuses = ['Draft', 'Sent', 'Accepted', 'Rejected'];
+const quotationPdfUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024 } }).single('pdf');
+
+function quotationNumber(quotation) {
+  const year = quotation.quotationYear || new Date(quotation.quotationDate || quotation.createdAt).getFullYear();
+  const initial = String(quotation.creatorInitial || 'J').trim().charAt(0).toUpperCase();
+  const revision = quotation.revisionNumber > 0 ? `/R${quotation.revisionNumber}` : '';
+  return `JB/QTN/${year}/${quotation.serialNumber || 1}/${initial}${revision}`;
+}
 
 function quotationItemUnit(code) {
   return /(?:^|[\s/-])(?:HGR|SCR|SBR|LM)(?=[A-Z0-9])/i.test(String(code || '')) ? 'Mtr' : 'Nos.';
@@ -331,6 +342,34 @@ router.patch('/:id/notes', requirePermission('quotations.edit'), async (request,
     if (!quotation) return response.status(404).json({ message: 'Quotation not found.' });
     return response.json({ quotation: serializeQuotation(quotation.toObject()) });
   } catch (error) { return next(error); }
+});
+
+router.post('/:id/send-email', requireAnyPermission('quotations.create', 'quotations.edit'), quotationPdfUpload, async (request, response, next) => {
+  try {
+    const quotation = await Quotation.findOne({ ...quotationScope(request), _id: request.params.id });
+    if (!quotation) return response.status(404).json({ message: 'Quotation not found.' });
+    const recipient = String(quotation.email || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) return response.status(400).json({ message: 'Add a valid email address to the quotation before sending.' });
+    const pdf = request.file?.buffer;
+    if (!pdf || pdf.subarray(0, 5).toString() !== '%PDF-') return response.status(400).json({ message: 'A valid quotation PDF is required.' });
+    const settings = await getEffectiveSmtpSettings();
+    const number = quotationNumber(quotation);
+    const transporter = nodemailer.createTransport({ host: settings.host, port: settings.port, secure: settings.secure, auth: { user: settings.username, pass: settings.password } });
+    await transporter.sendMail({
+      from: settings.from,
+      to: recipient,
+      subject: `Quotation ${number} from JB Corporation`,
+      text: `Dear ${quotation.contactName || 'Customer'},\n\nPlease find attached quotation ${number} for ${quotation.company || 'your company'}.\n\nRegards,\nJB Corporation`,
+      attachments: [{ filename: `${number.replaceAll('/', '-')}.pdf`, content: pdf, contentType: 'application/pdf' }],
+    });
+    if (quotation.status === 'Draft') quotation.status = 'Sent';
+    await quotation.save();
+    await quotation.populate([{ path: 'createdBy', select: 'name phone email' }, { path: 'leadId', select: 'name company address1 address2 area city state' }]);
+    return response.json({ quotation: serializeQuotation(quotation.toObject()), message: `Quotation emailed to ${recipient}.` });
+  } catch (error) {
+    if (error.message === 'SMTP configuration is missing.') return response.status(400).json({ message: 'SMTP is not configured. Save email settings before sending quotations.' });
+    return next(error);
+  }
 });
 
 router.patch('/:id/status', async (request, response, next) => {

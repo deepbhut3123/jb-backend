@@ -9,6 +9,7 @@ import { createSalesOrderForLead, createSalesOrderForQuotation } from '../servic
 const router = Router();
 const isAdmin = (user) => [1, 3].includes(Number(user.role));
 const statuses = ['Pending', 'Processing', 'Completed', 'Cancelled'];
+const isDateOnly = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00.000Z`)) && new Date(`${value}T00:00:00.000Z`).toISOString().slice(0, 10) === value;
 
 function orderScope(request) {
   return isAdmin(request.user) || request.permissions?.includes('salesOrders.viewAll') ? {} : { createdBy: request.user._id };
@@ -103,6 +104,16 @@ router.get('/', requirePermission('salesOrders.view'), async (request, response,
   try {
     const filter = orderScope(request);
     if (statuses.includes(request.query.status)) filter.status = request.query.status;
+    const { dateFrom, dateTo } = request.query;
+    if ([dateFrom, dateTo].some((value) => value && !isDateOnly(value))) {
+      return response.status(400).json({ message: 'Enter valid order dates.' });
+    }
+    if (dateFrom && dateTo && dateFrom > dateTo) return response.status(400).json({ message: 'The start date must be on or before the end date.' });
+    if (dateFrom || dateTo) {
+      filter.orderDate = {};
+      if (dateFrom) filter.orderDate.$gte = new Date(`${dateFrom}T00:00:00.000Z`);
+      if (dateTo) filter.orderDate.$lt = new Date(Date.parse(`${dateTo}T00:00:00.000Z`) + 86400000);
+    }
     if (request.query.search?.trim()) {
       const query = request.query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       filter.$or = [{ company: { $regex: query, $options: 'i' } }, { contactName: { $regex: query, $options: 'i' } }, { 'items.productName': { $regex: query, $options: 'i' } }];

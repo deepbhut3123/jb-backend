@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import Category from '../models/Category.js';
+import Product from '../models/Product.js';
 import { requireAuth, requireAnyPermission, requirePermission } from '../middleware/auth.js';
 
 const router = Router();
@@ -18,6 +19,44 @@ router.get('/', requireAnyPermission('categories.view', 'products.view', 'quotat
   try {
     const categories = await Category.find().sort({ createdAt: -1, _id: -1 }).lean();
     return response.json({ categories });
+  } catch (error) { return next(error); }
+});
+
+router.post('/sync-from-products', requireAnyPermission('categories.create', 'products.create'), async (request, response, next) => {
+  try {
+    const incoming = request.body?.categories || [];
+    if (!Array.isArray(incoming) || incoming.length > 10000) return response.status(400).json({ message: 'Invalid category list.' });
+    const savedProducts = await Product.find().select('category subCategory subSubCategory').lean();
+    const hierarchies = [...savedProducts, ...incoming];
+    if (hierarchies.some((item) => [item?.category, item?.subCategory, item?.subSubCategory].some((value) => cleanName(value).length > 80))) return response.status(400).json({ message: 'Category names must be 80 characters or fewer.' });
+    const categoryMap = new Map((await Category.find()).map((item) => [item.name.toLowerCase(), item]));
+    const counts = { categories: 0, subCategories: 0, subSubCategories: 0 };
+    for (const item of hierarchies) {
+      const name = cleanName(item?.category);
+      const subName = cleanName(item?.subCategory);
+      const childName = cleanName(item?.subSubCategory);
+      if (!name) continue;
+      let category = categoryMap.get(name.toLowerCase());
+      if (!category) {
+        category = await Category.create({ name, createdBy: request.user._id });
+        categoryMap.set(name.toLowerCase(), category);
+        counts.categories += 1;
+      }
+      if (!subName) continue;
+      let sub = category.subCategories.find((entry) => entry.name.toLowerCase() === subName.toLowerCase());
+      if (!sub) {
+        category.subCategories.push({ name: subName });
+        sub = category.subCategories.at(-1);
+        counts.subCategories += 1;
+      }
+      if (childName && !sub.subSubCategories.some((entry) => entry.name.toLowerCase() === childName.toLowerCase())) {
+        sub.subSubCategories.push({ name: childName });
+        counts.subSubCategories += 1;
+      }
+      if (category.isModified()) await category.save();
+    }
+    const categories = await Category.find().sort({ createdAt: -1, _id: -1 }).lean();
+    return response.json({ categories, created: counts });
   } catch (error) { return next(error); }
 });
 
