@@ -14,7 +14,7 @@ const taxRates = [0, 5, 12, 18, 28];
 const productColumnFields = {
   partCode: 'partCode', description: 'description', brand: 'brand', category: 'category',
   subCategory: 'subCategory', subSubCategory: 'subSubCategory', hsnCode: 'hsnCode',
-  taxRate: 'taxRate', currency: 'currency', finalRate: 'mrp', image: 'image',
+  taxRate: 'taxRate', currency: 'currency', unit: 'unit', finalRate: 'mrp', image: 'image',
 };
 const productRoutesDirectory = path.dirname(fileURLToPath(import.meta.url));
 const productImageDirectory = path.join(productRoutesDirectory, '..', '..', 'public', 'products');
@@ -74,6 +74,7 @@ function normalizeProduct(body = {}, imageFile) {
     image: imageFile ? `/public/products/${imageFile.filename}` : String(body.image || '').trim(),
     taxRate: body.taxRate === '' || body.taxRate == null ? Number.NaN : Number(body.taxRate),
     hsnCode: String(body.hsnCode || '').trim(),
+    unit: String(body.unit || 'Nos.').trim(),
     currency,
     // Keep the legacy MRP field synchronized so older tables and integrations use the finalized rate.
     mrp: pricing.finalRate,
@@ -85,6 +86,7 @@ function normalizeProduct(body = {}, imageFile) {
 function validateProduct(product) {
   if (!product.partCode || !product.description || !product.category) return 'Part code, description, and category are required.';
   if (!['USD', 'INR'].includes(product.currency)) return 'Please select USD or INR as the product currency.';
+  if (!['Nos.', 'Mtr'].includes(product.unit)) return 'Please select Nos. or Mtr as the product unit.';
   if (!Number.isFinite(product.mrp) || product.mrp < 0) return 'Price must be a valid non-negative number.';
   if (![product.dollarAmount, product.convertedAmount, product.finalRate, product.dollarRate, product.marginPercent, product.priceMultiplier].every((number) => Number.isFinite(number) && number >= 0)) return 'Pricing values must be valid non-negative numbers.';
   if (!taxRates.includes(product.taxRate)) return 'Please select a valid GST rate.';

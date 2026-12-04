@@ -16,6 +16,7 @@ const leadSchema = new mongoose.Schema(
     // Legacy standalone contact fields. New leads store contacts in companyPersons.
     name: { type: String, trim: true, maxlength: 100, default: '' },
     company: { type: String, trim: true, maxlength: 120 },
+    gstNumber: { type: String, trim: true, uppercase: true, maxlength: 15, default: '' },
     address1: { type: String, trim: true, maxlength: 180 },
     address2: { type: String, trim: true, maxlength: 180 },
     area: { type: String, trim: true, maxlength: 100 },

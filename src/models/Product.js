@@ -21,7 +21,7 @@ const productSchema = new mongoose.Schema(
     dollarRate: { type: Number, min: 0, default: 1 },
     marginPercent: { type: Number, min: 0, default: 0 },
     priceMultiplier: { type: Number, min: 0, default: 1 },
-    unit: { type: String, trim: true },
+    unit: { type: String, trim: true, enum: ['Nos.', 'Mtr'], default: 'Nos.' },
     purchasePrice: { type: Number, min: 0 },
     salePrice: { type: Number, min: 0 },
     isActive: { type: Boolean, default: true },

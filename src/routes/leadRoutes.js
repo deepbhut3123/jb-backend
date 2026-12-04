@@ -25,6 +25,7 @@ function serializeLead(lead) {
   return {
     _id: lead._id,
     company: lead.company || lead.name || 'N/A',
+    gstNumber: lead.gstNumber || '',
     address1: lead.address1 || '', address2: lead.address2 || '', area: lead.area || '', city: lead.city || '', state: lead.state || '', website: lead.website || '',
     customerType: lead.customerType || '', segment: lead.segment || '', companyPersons, leadSource: lead.leadSource || lead.source || '', stage: lead.stage || lead.status || 'New',
     whatsappIdentity: lead.whatsappIdentity || '',
@@ -87,7 +88,7 @@ router.get('/', requireAuth, requireAnyPermission('leads.view', 'customers.view'
 
 router.post('/', requireAuth, requireAnyPermission('leads.create'), async (request, response, next) => {
   try {
-    const { company, address1, address2, area, city, state, website, customerType, segment, companyPersons, leadSource, source, stage, status, priority, nextFollowUp, assignedTo } = request.body || {};
+    const { company, gstNumber, address1, address2, area, city, state, website, customerType, segment, companyPersons, leadSource, source, stage, status, priority, nextFollowUp, assignedTo } = request.body || {};
     const normalizedCompanyPersons = normalizeCompanyPersons(companyPersons);
     if (hasInvalidCompanyPersonEmail(normalizedCompanyPersons)) return response.status(400).json({ message: 'Enter a valid email address for each person.' });
     if (!normalizedCompanyPersons.length || normalizedCompanyPersons.some((person) => !person.number)) return response.status(400).json({ message: 'A phone number is required for each person.' });
@@ -96,7 +97,7 @@ router.post('/', requireAuth, requireAnyPermission('leads.create'), async (reque
     const assignee = await User.findById(selectedAssignee).select('_id name').lean();
     if (!assignee) return response.status(404).json({ message: 'Assigned user was not found.' });
     const followUps = [];
-    const lead = await Lead.create({ company: company?.trim(), address1, address2, area, city, state, website, customerType, segment, companyPersons: normalizedCompanyPersons, leadSource: leadSource || source || '', source: leadSource || source || '', stage: stage || status || 'New', status: stage || status || 'New', priority: priority || 'Medium', nextFollowUp: nextFollowUp || undefined, followUps, assignedTo: assignee._id, createdBy: request.user._id });
+    const lead = await Lead.create({ company: company?.trim(), gstNumber: gstNumber || '', address1, address2, area, city, state, website, customerType, segment, companyPersons: normalizedCompanyPersons, leadSource: leadSource || source || '', source: leadSource || source || '', stage: stage || status || 'New', status: stage || status || 'New', priority: priority || 'Medium', nextFollowUp: nextFollowUp || undefined, followUps, assignedTo: assignee._id, createdBy: request.user._id });
     const salesOrderResult = lead.stage === 'Done' ? await createSalesOrderForLead(lead.toObject(), request.user._id, 'lead-stage') : null;
     const populated = await lead.populate('assignedTo', 'name');
     return response.status(201).json({ lead: serializeLead(populated.toObject()), salesOrderCreated: Boolean(salesOrderResult?.created) });
@@ -108,13 +109,13 @@ router.put('/:id', requireAuth, requireAnyPermission('leads.edit'), async (reque
     const lead = await Lead.findById(request.params.id);
     if (!lead) return response.status(404).json({ message: 'Lead not found.' });
     if (!canViewAll(request, 'leads') && lead.createdBy?.toString() !== request.user._id.toString()) return response.status(403).json({ message: 'You can only edit leads added by you.' });
-    const { company, address1, address2, area, city, state, website, customerType, segment, companyPersons, leadSource, source, stage, status, priority, nextFollowUp, assignedTo } = request.body || {};
+    const { company, gstNumber, address1, address2, area, city, state, website, customerType, segment, companyPersons, leadSource, source, stage, status, priority, nextFollowUp, assignedTo } = request.body || {};
     const normalizedCompanyPersons = normalizeCompanyPersons(companyPersons);
     if (hasInvalidCompanyPersonEmail(normalizedCompanyPersons)) return response.status(400).json({ message: 'Enter a valid email address for each person.' });
     if (!normalizedCompanyPersons.length || normalizedCompanyPersons.some((person) => !person.number)) return response.status(400).json({ message: 'A phone number is required for each person.' });
     const previousStage = lead.stage || lead.status;
     const nextStage = stage || status || 'New';
-    Object.assign(lead, { name: undefined, email: undefined, phone: undefined, company: company?.trim(), address1, address2, area, city, state, website, customerType, segment, companyPersons: normalizedCompanyPersons, leadSource: leadSource || source || '', source: leadSource || source || '', stage: nextStage, status: nextStage, priority: priority || 'Medium', nextFollowUp: nextFollowUp || undefined });
+    Object.assign(lead, { name: undefined, email: undefined, phone: undefined, company: company?.trim(), gstNumber: gstNumber === undefined ? lead.gstNumber : gstNumber || '', address1, address2, area, city, state, website, customerType, segment, companyPersons: normalizedCompanyPersons, leadSource: leadSource || source || '', source: leadSource || source || '', stage: nextStage, status: nextStage, priority: priority || 'Medium', nextFollowUp: nextFollowUp || undefined });
     if (isAdmin(request.user) && assignedTo) lead.assignedTo = assignedTo;
     await lead.save();
     const salesOrderResult = nextStage === 'Done' && previousStage !== 'Done'
