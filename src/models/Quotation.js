@@ -41,6 +41,7 @@ const quotationSchema = new mongoose.Schema(
     amount: { type: Number, required: true, min: 0 },
     quotationDate: { type: Date, required: true, default: Date.now, index: true },
     status: { type: String, enum: ['Draft', 'Sent', 'Accepted', 'Rejected'], default: 'Draft' },
+    sentAt: { type: Date, default: null, index: true },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: true },

@@ -111,6 +111,16 @@ router.get('/', requireAnyPermission('products.view', 'quotations.view', 'salesO
     const page = Math.max(Number.parseInt(request.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(Number.parseInt(request.query.limit, 10) || 10, 1), 1000);
     const filter = {};
+    if (request.query.ids !== undefined || request.query.codes !== undefined) {
+      const ids = String(request.query.ids || '').split(',').map((value) => value.trim()).filter((value) => /^[a-f\d]{24}$/i.test(value)).slice(0, 100);
+      const codes = String(request.query.codes || '').split(',').map((value) => value.trim().toUpperCase()).filter(Boolean).slice(0, 100);
+      const matches = [
+        ...(ids.length ? [{ _id: { $in: ids } }] : []),
+        ...(codes.length ? [{ partCode: { $in: codes } }, { code: { $in: codes } }] : []),
+      ];
+      if (!matches.length) return response.json({ products: [], pagination: { page: 1, limit, total: 0, totalPages: 1 } });
+      filter.$and = [{ $or: matches }];
+    }
     if (request.query.status === 'active') filter.isActive = true;
     if (request.query.status === 'inactive') filter.isActive = false;
     Object.entries(productColumnFields).forEach(([key, field]) => {

@@ -13,6 +13,7 @@ import quotationRoutes from './routes/quotationRoutes.js';
 import leadOptionRoutes from './routes/leadOptionRoutes.js';
 import categoryRoutes from './routes/categoryRoutes.js';
 import whatsappRoutes from './routes/whatsappRoutes.js';
+import followUpRoutes from './routes/followUpRoutes.js';
 import pricingSettingsRoutes from './routes/pricingSettingsRoutes.js';
 import smtpSettingsRoutes from './routes/smtpSettingsRoutes.js';
 import bankSettingsRoutes from './routes/bankSettingsRoutes.js';
@@ -22,6 +23,7 @@ import roleRoutes from './routes/roleRoutes.js';
 import reportRoutes from './routes/reportRoutes.js';
 import salesOrderRoutes from './routes/salesOrderRoutes.js';
 import { startWhatsAppService, stopWhatsAppService } from './services/whatsapp.js';
+import { startFollowUpScheduler, stopFollowUpScheduler } from './services/followUps.js';
 
 dotenv.config();
 
@@ -72,6 +74,7 @@ app.use('/api/quotations', quotationRoutes);
 app.use('/api/lead-options', leadOptionRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/whatsapp', whatsappRoutes);
+app.use('/api/followups', followUpRoutes);
 app.use('/api/pricing-settings', pricingSettingsRoutes);
 app.use('/api/smtp-settings', smtpSettingsRoutes);
 app.use('/api/bank-settings', bankSettingsRoutes);
@@ -105,6 +108,7 @@ connectDatabase()
       console.log(`API server listening on http://localhost:${port}`);
     });
     startWhatsAppService().catch((error) => console.error('WhatsApp service startup failed:', error.message));
+    startFollowUpScheduler().catch((error) => console.error('Follow-up scheduler startup failed:', error.message));
     let stopping = false;
     async function shutdown() {
       if (stopping) return;
@@ -112,6 +116,7 @@ connectDatabase()
       const timeout = setTimeout(() => process.exit(1), 15000);
       timeout.unref();
       server.close();
+      stopFollowUpScheduler();
       try { await stopWhatsAppService(); process.exit(0); }
       catch { process.exit(1); }
     }

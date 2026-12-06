@@ -23,10 +23,6 @@ function quotationNumber(quotation) {
   return `JB/QTN/${year}/${quotation.serialNumber || 1}/${initial}${revision}`;
 }
 
-function quotationItemUnit(code) {
-  return /(?:^|[\s/-])(?:HGR|SCR|SBR|LM)(?=[A-Z0-9])/i.test(String(code || '')) ? 'Mtr' : 'Nos.';
-}
-
 function normalizeIndianMobile(value) {
   const raw = String(value || '').trim();
   if (!raw) return '';
@@ -107,7 +103,7 @@ async function normalizeQuotation(body = {}) {
     const lineTotal = Number((lineSubtotal - discountAmount).toFixed(2));
     const description = String(item.description ?? product?.description ?? productName).trim();
     const productCode = product?.partCode || product?.code || '';
-    return { productId: product?._id || null, productName, productCode, description, unit: quotationItemUnit(productCode || item.productName), quantity, unitPrice, taxRate: requestedTaxRate, lineSubtotal, discountPercent, discountAmount, lineTotal };
+    return { productId: product?._id || null, productName, productCode, description, unit: product?.unit || 'Nos.', quantity, unitPrice, taxRate: requestedTaxRate, lineSubtotal, discountPercent, discountAmount, lineTotal };
   }).filter(Boolean);
   const subtotal = Number(items.reduce((total, item) => total + item.lineSubtotal, 0).toFixed(2));
   const discountAmount = Number(items.reduce((total, item) => total + item.discountAmount, 0).toFixed(2));
@@ -363,6 +359,7 @@ router.post('/:id/send-email', requireAnyPermission('quotations.create', 'quotat
       attachments: [{ filename: `${number.replaceAll('/', '-')}.pdf`, content: pdf, contentType: 'application/pdf' }],
     });
     if (quotation.status === 'Draft') quotation.status = 'Sent';
+    if (!quotation.sentAt) quotation.sentAt = new Date();
     await quotation.save();
     await quotation.populate([{ path: 'createdBy', select: 'name phone email' }, { path: 'leadId', select: 'name company address1 address2 area city state' }]);
     return response.json({ quotation: serializeQuotation(quotation.toObject()), message: `Quotation emailed to ${recipient}.` });
@@ -380,6 +377,11 @@ router.patch('/:id/status', async (request, response, next) => {
     const filter = { ...quotationScope(request), _id: request.params.id };
     const quotation = await Quotation.findOneAndUpdate(filter, { $set: { status } }, { new: true, runValidators: true }).populate([{ path: 'createdBy', select: 'name phone email' }, { path: 'leadId', select: 'name company address1 address2 area city state' }]);
     if (!quotation) return response.status(404).json({ message: 'Quotation not found.' });
+    if (status === 'Sent' && !quotation.sentAt) {
+      const sentAt = new Date();
+      await Quotation.updateOne({ _id: quotation._id, sentAt: null }, { $set: { sentAt } });
+      quotation.sentAt = sentAt;
+    }
     const salesOrderResult = status === 'Accepted'
       ? await createSalesOrderForQuotation(quotation.toObject(), request.user._id)
       : null;
