@@ -7,8 +7,8 @@ import QuotationCounter from '../models/QuotationCounter.js';
 import Product from '../models/Product.js';
 import Lead from '../models/Lead.js';
 import SalesOrder from '../models/SalesOrder.js';
+import BillingDocument from '../models/BillingDocument.js';
 import { requireAuth, requireAnyPermission, requirePermission } from '../middleware/auth.js';
-import { createSalesOrderForQuotation } from '../services/salesOrders.js';
 import { getEffectiveSmtpSettings } from '../services/smtpSettings.js';
 
 const router = Router();
@@ -210,7 +210,7 @@ router.get('/pricing-history', requirePermission('quotations.view'), async (requ
     // Pricing is customer history, so it must not be hidden just because a
     // different team member created the order or quotation.
     const [salesOrders, quotations] = await Promise.all([
-      SalesOrder.find({ leadId, ...productFilter }).sort({ orderDate: -1, createdAt: -1 }).limit(5).lean(),
+      SalesOrder.find({ $and: [{ $or: [{ leadId }, { customerLeadId: leadId }] }, productFilter] }).sort({ orderDate: -1, createdAt: -1 }).limit(5).lean(),
       Quotation.find({ leadId, ...productFilter }).sort({ quotationDate: -1, createdAt: -1 }).limit(5).lean(),
     ]);
     const suggestions = [...salesOrders.map((record) => ({ record, source: 'salesOrder' })), ...quotations.map((record) => ({ record, source: 'quotation' }))]
@@ -259,13 +259,31 @@ router.get('/', requirePermission('quotations.view'), async (request, response, 
     const limit = Math.min(Math.max(Number.parseInt(request.query.limit, 10) || 10, 1), 100);
     const total = await Quotation.countDocuments(filter);
     const quotations = await Quotation.find(filter).populate('createdBy', 'name phone email').populate('leadId', 'name company address1 address2 area city state').sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean();
+    const quotationIds = quotations.map((quotation) => quotation._id);
+    const salesOrders = quotationIds.length ? await SalesOrder.find({ quotationId: { $in: quotationIds } }).select('_id quotationId').lean() : [];
+    const salesOrderIds = salesOrders.map((order) => order._id);
+    const proformas = salesOrderIds.length ? await BillingDocument.find({ kind: 'proforma', sourceDocumentType: 'salesOrder', sourceDocumentId: { $in: salesOrderIds } }).select('_id sourceDocumentId').lean() : [];
+    const proformaIds = proformas.map((document) => document._id);
+    const invoices = proformaIds.length ? await BillingDocument.find({ kind: 'invoice', sourceDocumentType: 'proforma', sourceDocumentId: { $in: proformaIds } }).select('_id sourceDocumentId').lean() : [];
+    const directDocuments = quotationIds.length ? await BillingDocument.find({ kind: { $in: ['proforma', 'invoice'] }, sourceDocumentType: 'quotation', sourceDocumentId: { $in: quotationIds } }).select('_id kind sourceDocumentId').lean() : [];
+    const proformaBySalesOrder = new Map(proformas.map((document) => [String(document.sourceDocumentId), String(document._id)]));
+    const invoiceByProforma = new Map(invoices.map((document) => [String(document.sourceDocumentId), String(document._id)]));
+    const directByQuotation = new Map(directDocuments.map((document) => [`${String(document.sourceDocumentId)}:${document.kind}`, String(document._id)]));
+    const salesOrderByQuotation = new Map(salesOrders.map((order) => [String(order.quotationId), String(order._id)]));
+    const conversionByQuotation = new Map(quotations.map((quotation) => {
+      const salesOrderId = salesOrderByQuotation.get(String(quotation._id)) || null;
+      const proformaInvoiceId = directByQuotation.get(`${String(quotation._id)}:proforma`) || (salesOrderId ? proformaBySalesOrder.get(salesOrderId) || null : null);
+      const invoiceId = directByQuotation.get(`${String(quotation._id)}:invoice`) || (proformaInvoiceId ? invoiceByProforma.get(proformaInvoiceId) || null : null);
+      const conversionStage = invoiceId ? 'invoice' : proformaInvoiceId ? 'proforma' : salesOrderId ? 'salesOrder' : 'quotation';
+      return [String(quotation._id), { conversionStage, salesOrderId, proformaInvoiceId, invoiceId }];
+    }));
     const summary = {
       total: quotations.length,
       sent: quotations.filter((item) => item.status === 'Sent').length,
       draft: quotations.filter((item) => item.status === 'Draft').length,
       revisions: quotations.filter((item) => item.revisionNumber > 0).length,
     };
-    return response.json({ quotations: quotations.map(serializeQuotation), summary, scope: isAdmin(request.user) ? 'all' : 'own', pagination: { page, limit, total, totalPages: Math.max(Math.ceil(total / limit), 1) } });
+    return response.json({ quotations: quotations.map((quotation) => ({ ...serializeQuotation(quotation), ...conversionByQuotation.get(String(quotation._id)) })), summary, scope: isAdmin(request.user) ? 'all' : 'own', pagination: { page, limit, total, totalPages: Math.max(Math.ceil(total / limit), 1) } });
   } catch (error) { return next(error); }
 });
 
@@ -382,10 +400,7 @@ router.patch('/:id/status', async (request, response, next) => {
       await Quotation.updateOne({ _id: quotation._id, sentAt: null }, { $set: { sentAt } });
       quotation.sentAt = sentAt;
     }
-    const salesOrderResult = status === 'Accepted'
-      ? await createSalesOrderForQuotation(quotation.toObject(), request.user._id)
-      : null;
-    return response.json({ quotation: serializeQuotation(quotation.toObject()), salesOrderCreated: Boolean(salesOrderResult?.created) });
+    return response.json({ quotation: serializeQuotation(quotation.toObject()) });
   } catch (error) { return next(error); }
 });
 

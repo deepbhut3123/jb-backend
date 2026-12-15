@@ -3,6 +3,8 @@ export const PERMISSION_MODULES = [
   { key: 'leads', label: 'Leads', actions: ['menu', 'view', 'viewAll', 'create', 'edit', 'delete'] },
   { key: 'quotations', label: 'Quotations', actions: ['menu', 'view', 'viewAll', 'create', 'edit', 'delete'] },
   { key: 'salesOrders', label: 'Sales Orders', actions: ['menu', 'view', 'viewAll', 'create', 'edit', 'delete'] },
+  { key: 'invoices', label: 'Invoices', actions: ['menu', 'view', 'viewAll', 'create', 'edit', 'delete'] },
+  { key: 'proformaInvoices', label: 'Proforma Invoices', actions: ['menu', 'view', 'viewAll', 'create', 'edit', 'delete'] },
   { key: 'reports', label: 'Reports', actions: ['menu', 'view'] },
   { key: 'products', label: 'Products', actions: ['menu', 'view', 'create', 'edit', 'delete'] },
   { key: 'categories', label: 'Categories', actions: ['menu', 'view', 'create', 'edit', 'delete'] },

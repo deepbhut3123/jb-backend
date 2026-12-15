@@ -33,12 +33,11 @@ export async function createSalesOrderForLead(lead, createdBy, source = 'lead-st
 
 export async function createSalesOrderForQuotation(quotation, createdBy) {
   const leadId = quotation.leadId?._id || quotation.leadId;
-  const existing = await SalesOrder.findOne({ $or: [{ quotationId: quotation._id }, { leadId }] }).lean();
+  const existing = await SalesOrder.findOne({ quotationId: quotation._id }).lean();
   if (existing) return { order: existing, created: false };
 
   const lead = quotation.leadId && typeof quotation.leadId === 'object' ? quotation.leadId : {};
   const payload = {
-    leadId,
     customerLeadId: leadId,
     contactPersonId: quotation.contactPersonId || null,
     quotationId: quotation._id,
@@ -71,6 +70,6 @@ export async function createSalesOrderForQuotation(quotation, createdBy) {
     return { order: order.toObject(), created: true };
   } catch (error) {
     if (error.code !== 11000) throw error;
-    return { order: await SalesOrder.findOne({ leadId: payload.leadId }).lean(), created: false };
+    return { order: await SalesOrder.findOne({ quotationId: quotation._id }).lean(), created: false };
   }
 }

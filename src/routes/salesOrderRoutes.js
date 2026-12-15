@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import SalesOrder from '../models/SalesOrder.js';
 import Lead from '../models/Lead.js';
 import Quotation from '../models/Quotation.js';
+import BillingDocument from '../models/BillingDocument.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { createSalesOrderForLead, createSalesOrderForQuotation } from '../services/salesOrders.js';
 
@@ -28,6 +29,11 @@ function serializeOrder(order) {
     createdByName: order.createdBy?.name || '',
     orderNumber: `SO-${new Date(order.createdAt || order.orderDate || Date.now()).getFullYear()}-${String(order._id).slice(-6).toUpperCase()}`,
   };
+}
+
+function serializeBillingOrder(order) {
+  const prefix = order.kind === 'invoice' ? 'INV' : 'PI';
+  return { ...order, _id: String(order._id), customerLeadId: order.customerLeadId ? String(order.customerLeadId) : null, contactPersonId: order.contactPersonId ? String(order.contactPersonId) : null, createdBy: order.createdBy?._id ? String(order.createdBy._id) : String(order.createdBy || ''), orderNumber: `${prefix}-${new Date(order.createdAt || order.orderDate || Date.now()).getFullYear()}-${String(order._id).slice(-6).toUpperCase()}` };
 }
 
 function normalizeItems(items = []) {
@@ -161,6 +167,33 @@ router.post('/', requirePermission('salesOrders.create'), async (request, respon
     const order = await SalesOrder.create({ ...orderData, source: 'manual', createdBy: request.user._id });
     const populated = await SalesOrder.findById(order._id).populate('createdBy', 'name').lean();
     return response.status(201).json({ order: serializeOrder(populated) });
+  } catch (error) { return next(error); }
+});
+
+router.post('/:id/convert-to-proforma', requirePermission('salesOrders.view'), requirePermission('proformaInvoices.create'), async (request, response, next) => {
+  try {
+    const filter = { ...orderScope(request), _id: request.params.id };
+    const source = await SalesOrder.findOne(filter).lean();
+    if (!source) return response.status(404).json({ message: 'Sales order not found.' });
+    if (!source.items?.length) return response.status(400).json({ message: 'Add products to the sales order before converting it.' });
+    const origin = { kind: 'proforma', sourceDocumentType: 'salesOrder', sourceDocumentId: source._id };
+    const existing = await BillingDocument.findOne(origin).lean();
+    if (existing) return response.json({ order: serializeBillingOrder(existing), alreadyExists: true });
+    const payload = {
+      kind: 'proforma', customerLeadId: source.customerLeadId || null, contactPersonId: source.contactPersonId || null,
+      company: source.company, contactName: source.contactName, email: source.email, phone: source.phone, address: source.address,
+      items: source.items,
+      subtotal: source.subtotal, freightPacking: source.freightPacking, amount: source.amount,
+      orderDate: new Date(), status: 'Pending', notes: source.notes || '', source: 'sales-order-conversion', ...origin, createdBy: request.user._id,
+    };
+    try {
+      const created = await BillingDocument.create(payload);
+      return response.status(201).json({ order: serializeBillingOrder(created.toObject()), alreadyExists: false });
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      const duplicate = await BillingDocument.findOne(origin).lean();
+      return response.json({ order: serializeBillingOrder(duplicate), alreadyExists: true });
+    }
   } catch (error) { return next(error); }
 });
 

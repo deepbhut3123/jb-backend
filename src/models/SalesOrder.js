@@ -33,6 +33,7 @@ const salesOrderSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 salesOrderSchema.index({ leadId: 1 }, { unique: true, partialFilterExpression: { leadId: { $type: 'objectId' } } });
+salesOrderSchema.index({ quotationId: 1 }, { unique: true, partialFilterExpression: { quotationId: { $type: 'objectId' } } });
 salesOrderSchema.index({ createdBy: 1, createdAt: -1 });
 salesOrderSchema.index({ createdBy: 1, orderDate: -1 });
 salesOrderSchema.index({ orderDate: -1 });

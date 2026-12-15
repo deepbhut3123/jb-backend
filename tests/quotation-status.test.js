@@ -18,8 +18,8 @@ function responseRecorder() {
 
 test('status updates preserve quotation details and enforce ownership', async (context) => {
   context.mock.method(Product, 'find', () => { throw new Error('Status updates must not reload or reprice products.'); });
-  context.mock.method(SalesOrder, 'findOne', () => ({ lean: async () => null }));
-  const create = context.mock.method(SalesOrder, 'create', async (payload) => ({ toObject: () => payload }));
+  context.mock.method(SalesOrder, 'findOne', () => { throw new Error('Status updates must not access sales orders.'); });
+  context.mock.method(SalesOrder, 'create', () => { throw new Error('Status updates must not create sales orders.'); });
   const markSent = context.mock.method(Quotation, 'updateOne', async (filter, update) => {
     assert.deepEqual(filter, { _id: 'quotation-1', sentAt: null });
     assert.ok(update.$set.sentAt instanceof Date);
@@ -39,12 +39,11 @@ test('status updates preserve quotation details and enforce ownership', async (c
       assert.equal(response.body.quotation.status, status);
       assert.equal(response.body.quotation.amount, 123);
       assert.deepEqual(response.body.quotation.items, saved.items);
-      assert.equal(response.body.salesOrderCreated, status === 'Accepted');
+      assert.equal(response.body.salesOrderCreated, undefined);
       assert.equal(update.mock.callCount(), 1);
       update.mock.restore();
     }
   }
-  assert.equal(create.mock.callCount(), 3);
   assert.equal(markSent.mock.callCount(), 3);
 });
 

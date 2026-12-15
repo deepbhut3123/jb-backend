@@ -22,6 +22,7 @@ import profileRoutes from './routes/profileRoutes.js';
 import roleRoutes from './routes/roleRoutes.js';
 import reportRoutes from './routes/reportRoutes.js';
 import salesOrderRoutes from './routes/salesOrderRoutes.js';
+import { billingDocumentRoutes } from './routes/billingDocumentRoutes.js';
 import { startWhatsAppService, stopWhatsAppService } from './services/whatsapp.js';
 import { startFollowUpScheduler, stopFollowUpScheduler } from './services/followUps.js';
 
@@ -83,6 +84,8 @@ app.use('/api/profile', profileRoutes);
 app.use('/api/roles', roleRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/sales-orders', salesOrderRoutes);
+app.use('/api/invoices', billingDocumentRoutes('invoice'));
+app.use('/api/proforma-invoices', billingDocumentRoutes('proforma'));
 
 app.get('/api/health', (_request, response) => {
   response.json({
