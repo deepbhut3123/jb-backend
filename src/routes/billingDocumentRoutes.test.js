@@ -17,19 +17,23 @@ function responseRecorder() {
   return { code: 200, body: null, status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; } };
 }
 
-test('invoice creation saves item totals and an invoice number', async (context) => {
+test('invoice creation applies the item discount before GST', async (context) => {
   context.mock.method(Lead, 'findById', () => ({ lean: async () => ({ _id: customerId, createdBy: userId, company: 'Acme' }) }));
   const create = context.mock.method(BillingDocument, 'create', async (data) => ({ toObject: () => ({ ...data, _id: documentId, createdAt: new Date('2026-12-15') }) }));
   const response = responseRecorder();
   await handler('invoice', '/', 'post')({ user: { _id: userId, role: 2 }, permissions: ['invoices.create'], body: {
     customerLeadId: customerId, company: 'Acme', orderDate: '2026-12-15', freightPacking: 5,
-    items: [{ productName: 'Part', quantity: 2, unitPrice: 10, taxRate: 18 }],
+    items: [{ productName: 'Part', quantity: 2, unitPrice: 10, taxRate: 18, discountPercent: 10 }],
   } }, response, (error) => { throw error; });
   assert.equal(response.code, 201);
   assert.equal(create.mock.calls[0].arguments[0].kind, 'invoice');
   assert.equal(response.body.order.orderNumber, 'INV-2026-439011');
-  assert.equal(response.body.order.subtotal, 20);
-  assert.equal(response.body.order.amount, 25);
+  assert.equal(response.body.order.items[0].lineSubtotal, 20);
+  assert.equal(response.body.order.items[0].discountAmount, 2);
+  assert.equal(response.body.order.items[0].lineTotal, 18);
+  assert.equal(response.body.order.subtotal, 18);
+  assert.equal(response.body.order.taxAmount, 4.14);
+  assert.equal(response.body.order.amount, 27.14);
 });
 
 test('invoice and proforma lists use separate scopes and numbers', async (context) => {

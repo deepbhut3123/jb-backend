@@ -9,6 +9,9 @@ const itemSchema = new mongoose.Schema({
   quantity: { type: Number, required: true, min: 0.01 },
   unitPrice: { type: Number, required: true, min: 0 },
   taxRate: { type: Number, min: 0, max: 100, default: 18 },
+  lineSubtotal: { type: Number, min: 0 },
+  discountPercent: { type: Number, min: 0, max: 100, default: 0 },
+  discountAmount: { type: Number, min: 0, default: 0 },
   lineTotal: { type: Number, required: true, min: 0 },
 }, { _id: false });
 
@@ -24,6 +27,7 @@ const billingDocumentSchema = new mongoose.Schema({
   items: { type: [itemSchema], validate: [(items) => items.length > 0 && items.length <= 100, 'Add between 1 and 100 products.'] },
   subtotal: { type: Number, min: 0, default: 0 },
   freightPacking: { type: Number, min: 0, default: 0 },
+  taxAmount: { type: Number, min: 0 },
   amount: { type: Number, min: 0, default: 0 },
   orderDate: { type: Date, default: Date.now },
   status: { type: String, enum: ['Pending', 'Processing', 'Completed', 'Cancelled'], default: 'Pending' },

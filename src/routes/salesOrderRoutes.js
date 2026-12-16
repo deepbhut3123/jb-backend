@@ -6,6 +6,7 @@ import Quotation from '../models/Quotation.js';
 import BillingDocument from '../models/BillingDocument.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { createSalesOrderForLead, createSalesOrderForQuotation } from '../services/salesOrders.js';
+import { documentTotals } from '../utils/documentTotals.js';
 
 const router = Router();
 const isAdmin = (user) => [1, 3].includes(Number(user.role));
@@ -42,8 +43,11 @@ function normalizeItems(items = []) {
     const productName = String(item.productName || '').trim();
     const quantity = Number(item.quantity);
     const unitPrice = Number(item.unitPrice);
-    const taxRate = Number(item.taxRate ?? 0);
-    if (!productName || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) return null;
+    const taxRate = Number(item.taxRate ?? 18);
+    const discountPercent = Number(item.discountPercent ?? 0);
+    if (!productName || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100 || !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100) return null;
+    const lineSubtotal = Number((quantity * unitPrice).toFixed(2));
+    const discountAmount = Number((lineSubtotal * discountPercent / 100).toFixed(2));
     return {
       productId: mongoose.Types.ObjectId.isValid(item.productId) ? item.productId : null,
       productName,
@@ -53,7 +57,8 @@ function normalizeItems(items = []) {
       quantity,
       unitPrice,
       taxRate,
-      lineTotal: Number((quantity * unitPrice).toFixed(2)),
+      lineSubtotal, discountPercent, discountAmount,
+      lineTotal: Number((lineSubtotal - discountAmount).toFixed(2)),
     };
   }).filter(Boolean);
 }
@@ -61,8 +66,8 @@ function normalizeItems(items = []) {
 function normalizeOrder(body = {}) {
   const rawItems = Array.isArray(body.items) ? body.items : [];
   const items = normalizeItems(rawItems);
-  const subtotal = Number(items.reduce((sum, item) => sum + item.lineTotal, 0).toFixed(2));
   const freightPacking = Math.max(Number(body.freightPacking) || 0, 0);
+  const totals = documentTotals(items, freightPacking);
   const orderDate = body.orderDate ? new Date(body.orderDate) : new Date();
   return {
     customerLeadId: String(body.customerLeadId || '').trim() || null,
@@ -74,9 +79,8 @@ function normalizeOrder(body = {}) {
     address: String(body.address || '').trim(),
     items,
     invalidItems: rawItems.length !== items.length || rawItems.length > 100,
-    subtotal,
+    ...totals,
     freightPacking,
-    amount: Number((subtotal + freightPacking).toFixed(2)),
     orderDate,
     status: String(body.status || 'Pending'),
     notes: String(body.notes || '').trim(),
@@ -183,7 +187,8 @@ router.post('/:id/convert-to-proforma', requirePermission('salesOrders.view'), r
       kind: 'proforma', customerLeadId: source.customerLeadId || null, contactPersonId: source.contactPersonId || null,
       company: source.company, contactName: source.contactName, email: source.email, phone: source.phone, address: source.address,
       items: source.items,
-      subtotal: source.subtotal, freightPacking: source.freightPacking, amount: source.amount,
+      ...(source.taxAmount == null ? documentTotals(source.items, Number(source.freightPacking || 0), source.amount) : { subtotal: source.subtotal, taxAmount: source.taxAmount, amount: source.amount }),
+      freightPacking: source.freightPacking,
       orderDate: new Date(), status: 'Pending', notes: source.notes || '', source: 'sales-order-conversion', ...origin, createdBy: request.user._id,
     };
     try {

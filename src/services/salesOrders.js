@@ -1,4 +1,5 @@
 import SalesOrder from '../models/SalesOrder.js';
+import { documentTotals } from '../utils/documentTotals.js';
 
 export async function createSalesOrderForLead(lead, createdBy, source = 'lead-stage') {
   const existing = await SalesOrder.findOne({ leadId: lead._id }).lean();
@@ -55,11 +56,13 @@ export async function createSalesOrderForQuotation(quotation, createdBy) {
       quantity: item.quantity,
       unitPrice: item.unitPrice,
       taxRate: item.taxRate ?? 0,
+      lineSubtotal: item.lineSubtotal ?? Number(item.quantity || 0) * Number(item.unitPrice || 0),
+      discountPercent: item.discountPercent || 0,
+      discountAmount: item.discountAmount || 0,
       lineTotal: item.lineTotal,
     })),
-    subtotal: quotation.subtotal || 0,
+    ...documentTotals(quotation.items || [], Number(quotation.freightPacking || 0), quotation.amount),
     freightPacking: quotation.freightPacking || 0,
-    amount: quotation.amount || 0,
     orderDate: quotation.quotationDate || new Date(),
     notes: quotation.notes || '',
     source: 'quotation-accepted',

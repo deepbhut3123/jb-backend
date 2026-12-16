@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
+import { documentTotals } from '../utils/documentTotals.js';
 import BillingDocument from '../models/BillingDocument.js';
 import Lead from '../models/Lead.js';
 import Quotation from '../models/Quotation.js';
@@ -19,19 +20,22 @@ function normalize(body = {}) {
     const productName = String(item.productName || '').trim();
     const quantity = Number(item.quantity);
     const unitPrice = Number(item.unitPrice);
-    const taxRate = Number(item.taxRate ?? 0);
-    if (!productName || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) return null;
+    const taxRate = Number(item.taxRate ?? 18);
+    const discountPercent = Number(item.discountPercent ?? 0);
+    if (!productName || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100 || !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100) return null;
+    const lineSubtotal = Number((quantity * unitPrice).toFixed(2));
+    const discountAmount = Number((lineSubtotal * discountPercent / 100).toFixed(2));
     return {
       productId: mongoose.Types.ObjectId.isValid(item.productId) ? item.productId : null,
       productName,
       productCode: String(item.productCode || '').trim(),
       description: String(item.description || productName).trim(),
       unit: String(item.unit || '').trim(),
-      quantity, unitPrice, taxRate, lineTotal: Number((quantity * unitPrice).toFixed(2)),
+      quantity, unitPrice, taxRate, lineSubtotal, discountPercent, discountAmount, lineTotal: Number((lineSubtotal - discountAmount).toFixed(2)),
     };
   }).filter(Boolean);
-  const subtotal = Number(items.reduce((sum, item) => sum + item.lineTotal, 0).toFixed(2));
   const freightPacking = Number(body.freightPacking ?? 0);
+  const totals = documentTotals(items, freightPacking);
   return {
     customerLeadId: String(body.customerLeadId || '').trim() || null,
     contactPersonId: String(body.contactPersonId || '').trim() || null,
@@ -42,8 +46,7 @@ function normalize(body = {}) {
     address: String(body.address || '').trim(),
     items,
     invalidItems: rawItems.length !== items.length || rawItems.length > 100,
-    subtotal, freightPacking,
-    amount: Number((subtotal + freightPacking).toFixed(2)),
+    ...totals, freightPacking,
     orderDate: body.orderDate ? new Date(body.orderDate) : new Date(),
     status: String(body.status || 'Pending'),
     notes: String(body.notes || '').trim(),
@@ -129,7 +132,9 @@ export function billingDocumentRoutes(kind) {
         const items = (quotation.items || []).map((item) => ({
           productId: item.productId || null, productName: item.productName || '', productCode: item.productCode || '',
           description: item.description || item.productName || '', unit: item.unit || '', quantity: Number(item.quantity || 0),
-          unitPrice: Number(item.unitPrice || 0), taxRate: Number(item.taxRate || 0), lineTotal: Number(item.lineTotal ?? (Number(item.quantity || 0) * Number(item.unitPrice || 0))),
+          unitPrice: Number(item.unitPrice || 0), taxRate: Number(item.taxRate || 0), lineSubtotal: Number(item.lineSubtotal ?? (Number(item.quantity || 0) * Number(item.unitPrice || 0))),
+          discountPercent: Number(item.discountPercent || 0), discountAmount: Number(item.discountAmount || 0),
+          lineTotal: Number(item.lineTotal ?? (Number(item.quantity || 0) * Number(item.unitPrice || 0))),
         }));
         const subtotal = Number((quotation.subtotal ?? items.reduce((sum, item) => sum + item.lineTotal, 0)).toFixed(2));
         const freightPacking = Number(quotation.freightPacking || 0);
@@ -137,7 +142,7 @@ export function billingDocumentRoutes(kind) {
           ...origin, customerLeadId: quotation.leadId?._id || quotation.leadId || null, contactPersonId: quotation.contactPersonId || null,
           company: quotation.company || '', contactName: quotation.contactName || '', email: quotation.email || '', phone: quotation.phone || '',
           address: [quotation.leadId?.address1, quotation.leadId?.address2, quotation.leadId?.area, quotation.leadId?.city, quotation.leadId?.state].filter(Boolean).join(', '),
-          items, subtotal, freightPacking, amount: Number((quotation.amount ?? subtotal + freightPacking).toFixed(2)),
+          items, ...documentTotals(items, freightPacking, quotation.amount ?? subtotal + freightPacking), freightPacking,
           orderDate: quotation.quotationDate || new Date(), status: 'Pending', notes: quotation.notes || '', source: 'quotation-conversion', createdBy: request.user._id,
         };
         try {
@@ -171,7 +176,8 @@ export function billingDocumentRoutes(kind) {
         ...origin, customerLeadId: source.customerLeadId || null, contactPersonId: source.contactPersonId || null,
         company: source.company, contactName: source.contactName, email: source.email, phone: source.phone, address: source.address,
         items: source.items.map((item) => item.toObject ? item.toObject() : item),
-        subtotal: source.subtotal, freightPacking: source.freightPacking, amount: source.amount,
+        ...(source.taxAmount == null ? documentTotals(source.items, Number(source.freightPacking || 0), source.amount) : { subtotal: source.subtotal, taxAmount: source.taxAmount, amount: source.amount }),
+        freightPacking: source.freightPacking,
         orderDate: new Date(), status: 'Pending', notes: source.notes || '', source: 'proforma-conversion', createdBy: request.user._id,
       };
       try {
