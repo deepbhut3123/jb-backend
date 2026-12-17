@@ -62,6 +62,8 @@ export async function createSalesOrderForQuotation(quotation, createdBy) {
       lineTotal: item.lineTotal,
     })),
     ...documentTotals(quotation.items || [], Number(quotation.freightPacking || 0), quotation.amount),
+    generalDiscountPercent: quotation.generalDiscountPercent || 0,
+    generalDiscountAmount: quotation.generalDiscountAmount || 0,
     freightPacking: quotation.freightPacking || 0,
     orderDate: quotation.quotationDate || new Date(),
     notes: quotation.notes || '',

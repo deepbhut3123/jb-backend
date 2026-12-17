@@ -4,9 +4,10 @@ import SalesOrder from '../models/SalesOrder.js';
 import Lead from '../models/Lead.js';
 import Quotation from '../models/Quotation.js';
 import BillingDocument from '../models/BillingDocument.js';
-import { requireAuth, requirePermission } from '../middleware/auth.js';
+import { requireAuth, requireAnyPermission, requirePermission } from '../middleware/auth.js';
 import { createSalesOrderForLead, createSalesOrderForQuotation } from '../services/salesOrders.js';
-import { documentTotals } from '../utils/documentTotals.js';
+import { documentPdfUpload, sendDocumentPdfEmail } from '../services/documentEmail.js';
+import { documentTotals, normalizeGeneralDiscount, savedGeneralDiscount } from '../utils/documentTotals.js';
 
 const router = Router();
 const isAdmin = (user) => [1, 3].includes(Number(user.role));
@@ -67,7 +68,9 @@ function normalizeOrder(body = {}) {
   const rawItems = Array.isArray(body.items) ? body.items : [];
   const items = normalizeItems(rawItems);
   const freightPacking = Math.max(Number(body.freightPacking) || 0, 0);
-  const totals = documentTotals(items, freightPacking);
+  const productsAmount = items.reduce((sum, item) => sum + item.lineTotal, 0);
+  const generalDiscount = normalizeGeneralDiscount(body, productsAmount);
+  const totals = documentTotals(items, freightPacking, productsAmount - generalDiscount.generalDiscountAmount + freightPacking);
   const orderDate = body.orderDate ? new Date(body.orderDate) : new Date();
   return {
     customerLeadId: String(body.customerLeadId || '').trim() || null,
@@ -80,6 +83,7 @@ function normalizeOrder(body = {}) {
     items,
     invalidItems: rawItems.length !== items.length || rawItems.length > 100,
     ...totals,
+    ...generalDiscount,
     freightPacking,
     orderDate,
     status: String(body.status || 'Pending'),
@@ -101,6 +105,7 @@ async function validateCustomerSelection(order, request) {
 function validateOrder(order) {
   if (!order.company) return 'Customer or company name is required.';
   if (order.invalidItems) return 'Check the product names, quantities, and rates.';
+  if (order.invalidGeneralDiscount) return 'Enter a valid general discount within the products total.';
   if (!order.items.length) return 'Add at least one valid product to the sales order.';
   if (Number.isNaN(order.orderDate.getTime())) return 'Enter a valid order date.';
   if (!statuses.includes(order.status)) return 'Choose a valid sales order status.';
@@ -183,11 +188,15 @@ router.post('/:id/convert-to-proforma', requirePermission('salesOrders.view'), r
     const origin = { kind: 'proforma', sourceDocumentType: 'salesOrder', sourceDocumentId: source._id };
     const existing = await BillingDocument.findOne(origin).lean();
     if (existing) return response.json({ order: serializeBillingOrder(existing), alreadyExists: true });
+    const sourceGeneralDiscountAmount = savedGeneralDiscount(source);
+    const sourceProductsAmount = (source.items || []).reduce((sum, item) => sum + Number(item.lineTotal || 0), 0);
     const payload = {
       kind: 'proforma', customerLeadId: source.customerLeadId || null, contactPersonId: source.contactPersonId || null,
       company: source.company, contactName: source.contactName, email: source.email, phone: source.phone, address: source.address,
       items: source.items,
       ...(source.taxAmount == null ? documentTotals(source.items, Number(source.freightPacking || 0), source.amount) : { subtotal: source.subtotal, taxAmount: source.taxAmount, amount: source.amount }),
+      generalDiscountAmount: sourceGeneralDiscountAmount,
+      generalDiscountPercent: sourceProductsAmount > 0 ? Number((sourceGeneralDiscountAmount / sourceProductsAmount * 100).toFixed(6)) : 0,
       freightPacking: source.freightPacking,
       orderDate: new Date(), status: 'Pending', notes: source.notes || '', source: 'sales-order-conversion', ...origin, createdBy: request.user._id,
     };
@@ -213,6 +222,23 @@ router.put('/:id', requirePermission('salesOrders.edit'), async (request, respon
     if (!order) return response.status(404).json({ message: 'Sales order not found.' });
     return response.json({ order: serializeOrder(order.toObject()) });
   } catch (error) { return next(error); }
+});
+
+router.post('/:id/send-email', requireAnyPermission('salesOrders.create', 'salesOrders.edit'), documentPdfUpload, async (request, response, next) => {
+  try {
+    const order = await SalesOrder.findOne({ ...orderScope(request), _id: request.params.id });
+    if (!order) return response.status(404).json({ message: 'Sales order not found.' });
+    const number = serializeOrder(order.toObject()).orderNumber;
+    const recipient = await sendDocumentPdfEmail({ document: order, pdf: request.file?.buffer, label: 'Sales order', number });
+    order.sentAt = new Date();
+    await order.save();
+    await order.populate('createdBy', 'name');
+    return response.json({ order: serializeOrder(order.toObject()), message: `Sales order emailed to ${recipient}.` });
+  } catch (error) {
+    if (error.status === 400) return response.status(400).json({ message: error.message });
+    if (error.message === 'SMTP configuration is missing.') return response.status(400).json({ message: 'SMTP is not configured. Save email settings before sending sales orders.' });
+    return next(error);
+  }
 });
 
 router.patch('/:id/status', requirePermission('salesOrders.edit'), async (request, response, next) => {

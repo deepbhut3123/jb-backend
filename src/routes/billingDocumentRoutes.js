@@ -1,10 +1,11 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
-import { documentTotals } from '../utils/documentTotals.js';
+import { documentTotals, normalizeGeneralDiscount, savedGeneralDiscount } from '../utils/documentTotals.js';
 import BillingDocument from '../models/BillingDocument.js';
 import Lead from '../models/Lead.js';
 import Quotation from '../models/Quotation.js';
-import { requireAuth, requirePermission } from '../middleware/auth.js';
+import { requireAuth, requireAnyPermission, requirePermission } from '../middleware/auth.js';
+import { documentPdfUpload, sendDocumentPdfEmail } from '../services/documentEmail.js';
 
 const statuses = ['Pending', 'Processing', 'Completed', 'Cancelled'];
 const isAdmin = (user) => [1, 3].includes(Number(user.role));
@@ -35,7 +36,9 @@ function normalize(body = {}) {
     };
   }).filter(Boolean);
   const freightPacking = Number(body.freightPacking ?? 0);
-  const totals = documentTotals(items, freightPacking);
+  const productsAmount = items.reduce((sum, item) => sum + item.lineTotal, 0);
+  const generalDiscount = normalizeGeneralDiscount(body, productsAmount);
+  const totals = documentTotals(items, freightPacking, productsAmount - generalDiscount.generalDiscountAmount + freightPacking);
   return {
     customerLeadId: String(body.customerLeadId || '').trim() || null,
     contactPersonId: String(body.contactPersonId || '').trim() || null,
@@ -46,7 +49,7 @@ function normalize(body = {}) {
     address: String(body.address || '').trim(),
     items,
     invalidItems: rawItems.length !== items.length || rawItems.length > 100,
-    ...totals, freightPacking,
+    ...totals, ...generalDiscount, freightPacking,
     orderDate: body.orderDate ? new Date(body.orderDate) : new Date(),
     status: String(body.status || 'Pending'),
     notes: String(body.notes || '').trim(),
@@ -56,6 +59,7 @@ function normalize(body = {}) {
 function validate(document) {
   if (!document.company || document.company.length > 120) return 'Enter a valid company name.';
   if (document.invalidItems || !document.items.length) return 'Add at least one valid product.';
+  if (document.invalidGeneralDiscount) return 'Enter a valid general discount within the products total.';
   if (!Number.isFinite(document.freightPacking) || document.freightPacking < 0) return 'Enter a valid freight / packing amount.';
   if (Number.isNaN(document.orderDate.getTime())) return 'Enter a valid date.';
   if (!statuses.includes(document.status)) return 'Choose a valid status.';
@@ -142,7 +146,8 @@ export function billingDocumentRoutes(kind) {
           ...origin, customerLeadId: quotation.leadId?._id || quotation.leadId || null, contactPersonId: quotation.contactPersonId || null,
           company: quotation.company || '', contactName: quotation.contactName || '', email: quotation.email || '', phone: quotation.phone || '',
           address: [quotation.leadId?.address1, quotation.leadId?.address2, quotation.leadId?.area, quotation.leadId?.city, quotation.leadId?.state].filter(Boolean).join(', '),
-          items, ...documentTotals(items, freightPacking, quotation.amount ?? subtotal + freightPacking), freightPacking,
+          items, ...documentTotals(items, freightPacking, quotation.amount ?? subtotal + freightPacking),
+          generalDiscountPercent: quotation.generalDiscountPercent || 0, generalDiscountAmount: quotation.generalDiscountAmount || 0, freightPacking,
           orderDate: quotation.quotationDate || new Date(), status: 'Pending', notes: quotation.notes || '', source: 'quotation-conversion', createdBy: request.user._id,
         };
         try {
@@ -172,11 +177,15 @@ export function billingDocumentRoutes(kind) {
       const serializeInvoice = (document) => serialize(document, 'INV');
       const existing = await BillingDocument.findOne(origin).lean();
       if (existing) return response.json({ order: serializeInvoice(existing), alreadyExists: true });
+      const sourceGeneralDiscountAmount = savedGeneralDiscount(source);
+      const sourceProductsAmount = (source.items || []).reduce((sum, item) => sum + Number(item.lineTotal || 0), 0);
       const payload = {
         ...origin, customerLeadId: source.customerLeadId || null, contactPersonId: source.contactPersonId || null,
         company: source.company, contactName: source.contactName, email: source.email, phone: source.phone, address: source.address,
         items: source.items.map((item) => item.toObject ? item.toObject() : item),
         ...(source.taxAmount == null ? documentTotals(source.items, Number(source.freightPacking || 0), source.amount) : { subtotal: source.subtotal, taxAmount: source.taxAmount, amount: source.amount }),
+        generalDiscountAmount: sourceGeneralDiscountAmount,
+        generalDiscountPercent: sourceProductsAmount > 0 ? Number((sourceGeneralDiscountAmount / sourceProductsAmount * 100).toFixed(6)) : 0,
         freightPacking: source.freightPacking,
         orderDate: new Date(), status: 'Pending', notes: source.notes || '', source: 'proforma-conversion', createdBy: request.user._id,
       };
@@ -201,6 +210,23 @@ export function billingDocumentRoutes(kind) {
       if (!document) return response.status(404).json({ message: `${config.label} not found.` });
       return response.json({ order: serialize(document.toObject(), config.prefix) });
     } catch (error) { return next(error); }
+  });
+
+  router.post('/:id/send-email', requireAnyPermission(`${config.permission}.create`, `${config.permission}.edit`), documentPdfUpload, async (request, response, next) => {
+    try {
+      const document = await BillingDocument.findOne({ ...scope(request), _id: request.params.id });
+      if (!document) return response.status(404).json({ message: `${config.label} not found.` });
+      const number = serialize(document.toObject(), config.prefix).orderNumber;
+      const recipient = await sendDocumentPdfEmail({ document, pdf: request.file?.buffer, label: config.label, number });
+      document.sentAt = new Date();
+      await document.save();
+      await document.populate('createdBy', 'name');
+      return response.json({ order: serialize(document.toObject(), config.prefix), message: `${config.label} emailed to ${recipient}.` });
+    } catch (error) {
+      if (error.status === 400) return response.status(400).json({ message: error.message });
+      if (error.message === 'SMTP configuration is missing.') return response.status(400).json({ message: `SMTP is not configured. Save email settings before sending ${config.label.toLowerCase()}s.` });
+      return next(error);
+    }
   });
 
   router.patch('/:id/status', requirePermission(`${config.permission}.edit`), async (request, response, next) => {
