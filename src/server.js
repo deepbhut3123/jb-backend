@@ -103,13 +103,13 @@ app.use((error, request, response, _next) => {
   console.error(error);
   if (error instanceof multer.MulterError) {
     return response.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({
-      message: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be smaller than 5 MB.' : 'Could not upload the image. Please check the selected file.',
+      message: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be 20 MB or smaller.' : 'Could not upload the image. Please check the selected file.',
     });
   }
   if (request.path.startsWith('/api/products') && ['EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'ENOENT'].includes(error.code)) {
     return response.status(503).json({ message: 'Image storage is unavailable on the server. Please contact the administrator.' });
   }
-  if (error.message === 'Only image files are allowed.') {
+  if (error.message === 'Only image files are allowed.' || error.message.startsWith('Invalid product image.') || error.message.startsWith('Could not process the product image.')) {
     return response.status(415).json({ message: error.message });
   }
   response.status(error.message === 'SMTP configuration is missing.' ? 503 : 500).json({

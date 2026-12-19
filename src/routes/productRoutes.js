@@ -1,10 +1,10 @@
 import { Router } from 'express';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
 import Product from '../models/Product.js';
 import { productImageDirectory } from '../config/productImageStorage.js';
+import { storeProductImage } from '../services/productImages.js';
 import { requireAuth, requireAnyPermission, requirePermission } from '../middleware/auth.js';
 import ProductPricingSettings from '../models/ProductPricingSettings.js';
 import { calculateProductPricing } from '../utils/productPricing.js';
@@ -16,20 +16,11 @@ const productColumnFields = {
   subCategory: 'subCategory', subSubCategory: 'subSubCategory', hsnCode: 'hsnCode',
   taxRate: 'taxRate', currency: 'currency', unit: 'unit', finalRate: 'mrp', image: 'image',
 };
-const imageStorage = multer.diskStorage({
-  destination: (_request, _file, callback) => {
-    fs.mkdir(productImageDirectory, { recursive: true }, (error) => callback(error, productImageDirectory));
-  },
-  filename: (_request, file, callback) => {
-    const extension = path.extname(file.originalname).toLowerCase();
-    callback(null, `${crypto.randomUUID()}${extension}`);
-  },
-});
 const uploadProductImage = multer({
-  storage: imageStorage,
-  limits: { fileSize: 5 * 1024 * 1024 },
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 20 * 1024 * 1024 },
   fileFilter: (_request, file, callback) => {
-    if (file.mimetype.startsWith('image/')) return callback(null, true);
+    if (['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.mimetype)) return callback(null, true);
     return callback(new Error('Only image files are allowed.'));
   },
 });
@@ -48,7 +39,7 @@ function requireAdmin(request, response, next) {
   return next();
 }
 
-function normalizeProduct(body = {}, imageFile) {
+function normalizeProduct(body = {}) {
   const currency = ['USD', 'INR'].includes(String(body.currency || '').toUpperCase())
     ? String(body.currency).toUpperCase()
     : Number(body.dollarAmount) > 0 ? 'USD' : 'INR';
@@ -68,7 +59,7 @@ function normalizeProduct(body = {}, imageFile) {
     category: String(body.category || '').trim(),
     subCategory: String(body.subCategory || '').trim(),
     subSubCategory: String(body.subSubCategory || '').trim(),
-    image: imageFile ? `/public/products/${imageFile.filename}` : String(body.image || '').trim(),
+    image: String(body.image || '').trim(),
     taxRate: body.taxRate === '' || body.taxRate == null ? Number.NaN : Number(body.taxRate),
     hsnCode: String(body.hsnCode || '').trim(),
     unit: String(body.unit || 'Nos.').trim(),
@@ -136,30 +127,41 @@ router.get('/', requireAnyPermission('products.view', 'quotations.view', 'salesO
 });
 
 router.post('/', requirePermission('products.create'), uploadProductImage.single('image'), async (request, response, next) => {
+  let storedImage;
   try {
     const settings = await ProductPricingSettings.findOne({ key: 'product-pricing' }).lean();
-    const productData = normalizeProduct({ ...(settings || {}), ...request.body, dollarRate: request.body.dollarRate ?? settings?.dollarRate, marginPercent: request.body.marginPercent ?? 0, priceMultiplier: request.body.priceMultiplier ?? settings?.multiplier }, request.file);
+    const productData = normalizeProduct({ ...(settings || {}), ...request.body, dollarRate: request.body.dollarRate ?? settings?.dollarRate, marginPercent: request.body.marginPercent ?? 0, priceMultiplier: request.body.priceMultiplier ?? settings?.multiplier });
     const validationError = validateProduct(productData);
     if (validationError) return response.status(400).json({ message: validationError });
     if (await Product.exists({ $or: [{ partCode: productData.partCode }, { code: productData.partCode }] })) return response.status(409).json({ message: 'A product with this part code already exists.' });
+    if (request.file) { storedImage = await storeProductImage(request.file); productData.image = storedImage; }
     const product = await Product.create({ ...productData, createdBy: request.user._id });
     return response.status(201).json({ product });
-  } catch (error) { return next(error); }
+  } catch (error) {
+    if (storedImage) await removeStoredProductImage(storedImage).catch(() => {});
+    return next(error);
+  }
 });
 
 router.put('/:id', requirePermission('products.edit'), uploadProductImage.single('image'), async (request, response, next) => {
+  let storedImage;
   try {
     const existingProduct = await Product.findById(request.params.id).lean();
     if (!existingProduct) return response.status(404).json({ message: 'Product not found.' });
     const settings = await ProductPricingSettings.findOne({ key: 'product-pricing' }).lean();
-    const productData = normalizeProduct({ ...existingProduct, ...(settings || {}), ...request.body, dollarRate: request.body.dollarRate ?? existingProduct.dollarRate ?? settings?.dollarRate, marginPercent: request.body.marginPercent ?? existingProduct.marginPercent ?? 0, priceMultiplier: request.body.priceMultiplier ?? existingProduct.priceMultiplier ?? settings?.multiplier }, request.file);
+    const productData = normalizeProduct({ ...existingProduct, ...(settings || {}), ...request.body, dollarRate: request.body.dollarRate ?? existingProduct.dollarRate ?? settings?.dollarRate, marginPercent: request.body.marginPercent ?? existingProduct.marginPercent ?? 0, priceMultiplier: request.body.priceMultiplier ?? existingProduct.priceMultiplier ?? settings?.multiplier });
     const validationError = validateProduct(productData);
     if (validationError) return response.status(400).json({ message: validationError });
     if (await Product.exists({ $or: [{ partCode: productData.partCode }, { code: productData.partCode }], _id: { $ne: request.params.id } })) return response.status(409).json({ message: 'A product with this part code already exists.' });
+    if (request.file) { storedImage = await storeProductImage(request.file); productData.image = storedImage; }
     const product = await Product.findByIdAndUpdate(request.params.id, productData, { new: true, runValidators: true });
+    storedImage = null;
     if (existingProduct.image && existingProduct.image !== product.image) await removeStoredProductImage(existingProduct.image);
     return response.json({ product });
-  } catch (error) { return next(error); }
+  } catch (error) {
+    if (storedImage) await removeStoredProductImage(storedImage).catch(() => {});
+    return next(error);
+  }
 });
 
 router.delete('/:id', requirePermission('products.delete'), async (request, response, next) => {
