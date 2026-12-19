@@ -228,6 +228,8 @@ router.get('/pricing-history', requirePermission('quotations.view'), async (requ
 router.get('/', requirePermission('quotations.view'), async (request, response, next) => {
   try {
     await assignLegacyQuotationNumbers();
+    const statusFilter = request.query.status;
+    if (statusFilter && !['All', ...statuses, 'Revised'].includes(statusFilter)) return response.status(400).json({ message: 'Invalid quotation status filter.' });
     const filter = quotationScope(request);
     const queryConditions = [];
     if (request.query.search?.trim()) {
@@ -257,8 +259,35 @@ router.get('/', requirePermission('quotations.view'), async (request, response, 
     if (queryConditions.length) filter.$and = queryConditions;
     const page = Math.max(Number.parseInt(request.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(Number.parseInt(request.query.limit, 10) || 10, 1), 100);
-    const total = await Quotation.countDocuments(filter);
-    const quotations = await Quotation.find(filter).populate('createdBy', 'name phone email').populate('leadId', 'name company address1 address2 area city state').sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean();
+    let total;
+    let quotations;
+    if (statusFilter) {
+      const latestFilter = { ...filter };
+      if (statusFilter === 'Revised') latestFilter.revisionNumber = { $gt: 0 };
+      else if (statusFilter !== 'All') latestFilter.status = statusFilter;
+      const [result] = await Quotation.aggregate([
+        { $match: quotationScope(request) },
+        { $addFields: { groupRoot: { $ifNull: ['$revisionRoot', '$_id'] } } },
+        { $sort: { revisionNumber: -1, createdAt: -1, _id: -1 } },
+        { $group: { _id: '$groupRoot', latest: { $first: '$$ROOT' } } },
+        { $replaceRoot: { newRoot: '$latest' } },
+        { $match: latestFilter },
+        { $sort: { createdAt: -1, _id: -1 } },
+        { $facet: {
+          metadata: [{ $count: 'total' }],
+          page: [{ $skip: (page - 1) * limit }, { $limit: limit }, { $project: { _id: 1, revisionRoot: 1 } }],
+        } },
+      ]);
+      total = result.metadata[0]?.total || 0;
+      const roots = result.page.map((item) => item.revisionRoot || item._id);
+      quotations = roots.length ? await Quotation.find({
+        ...quotationScope(request),
+        $or: [{ _id: { $in: roots } }, { revisionRoot: { $in: roots } }],
+      }).populate('createdBy', 'name phone email').populate('leadId', 'name company address1 address2 area city state').lean() : [];
+    } else {
+      total = await Quotation.countDocuments(filter);
+      quotations = await Quotation.find(filter).populate('createdBy', 'name phone email').populate('leadId', 'name company address1 address2 area city state').sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean();
+    }
     const quotationIds = quotations.map((quotation) => quotation._id);
     const salesOrders = quotationIds.length ? await SalesOrder.find({ quotationId: { $in: quotationIds } }).select('_id quotationId').lean() : [];
     const salesOrderIds = salesOrders.map((order) => order._id);
