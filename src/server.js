@@ -121,11 +121,13 @@ app.use((error, request, response, _next) => {
 
 connectDatabase()
   .then(() => {
-    const server = app.listen(port, () => {
+    const server = app.listen(port, process.env.HOST || undefined, () => {
       console.log(`API server listening on http://localhost:${port}`);
     });
-    startWhatsAppService().catch((error) => console.error('WhatsApp service startup failed:', error.message));
-    startFollowUpScheduler().catch((error) => console.error('Follow-up scheduler startup failed:', error.message));
+    if (process.env.RUN_BACKGROUND_JOBS !== 'false') {
+      startWhatsAppService().catch((error) => console.error('WhatsApp service startup failed:', error.message));
+      startFollowUpScheduler().catch((error) => console.error('Follow-up scheduler startup failed:', error.message));
+    }
     let stopping = false;
     async function shutdown() {
       if (stopping) return;
