@@ -2,9 +2,9 @@ import { Router } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import multer from 'multer';
 import Product from '../models/Product.js';
+import { productImageDirectory } from '../config/productImageStorage.js';
 import { requireAuth, requireAnyPermission, requirePermission } from '../middleware/auth.js';
 import ProductPricingSettings from '../models/ProductPricingSettings.js';
 import { calculateProductPricing } from '../utils/productPricing.js';
@@ -16,12 +16,9 @@ const productColumnFields = {
   subCategory: 'subCategory', subSubCategory: 'subSubCategory', hsnCode: 'hsnCode',
   taxRate: 'taxRate', currency: 'currency', unit: 'unit', finalRate: 'mrp', image: 'image',
 };
-const productRoutesDirectory = path.dirname(fileURLToPath(import.meta.url));
-const productImageDirectory = path.join(productRoutesDirectory, '..', '..', 'public', 'products');
 const imageStorage = multer.diskStorage({
   destination: (_request, _file, callback) => {
-    fs.mkdirSync(productImageDirectory, { recursive: true });
-    callback(null, productImageDirectory);
+    fs.mkdir(productImageDirectory, { recursive: true }, (error) => callback(error, productImageDirectory));
   },
   filename: (_request, file, callback) => {
     const extension = path.extname(file.originalname).toLowerCase();

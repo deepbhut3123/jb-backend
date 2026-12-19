@@ -1,9 +1,11 @@
 import cors from 'cors';
 import dotenv from 'dotenv';
 import express from 'express';
+import multer from 'multer';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectDatabase, getDatabaseStatus } from './config/database.js';
+import { productImageDirectory } from './config/productImageStorage.js';
 import authRoutes from './routes/authRoutes.js';
 import dashboardRoutes from './routes/dashboardRoutes.js';
 import userRoutes from './routes/userRoutes.js';
@@ -64,6 +66,7 @@ app.use(cors({
   },
 }));
 app.use(express.json());
+app.use('/public/products', express.static(productImageDirectory));
 app.use('/public', express.static(path.join(currentDirectory, '..', 'public')));
 
 app.use('/api/auth', authRoutes);
@@ -96,8 +99,19 @@ app.get('/api/health', (_request, response) => {
   });
 });
 
-app.use((error, _request, response, _next) => {
+app.use((error, request, response, _next) => {
   console.error(error);
+  if (error instanceof multer.MulterError) {
+    return response.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({
+      message: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be smaller than 5 MB.' : 'Could not upload the image. Please check the selected file.',
+    });
+  }
+  if (request.path.startsWith('/api/products') && ['EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'ENOENT'].includes(error.code)) {
+    return response.status(503).json({ message: 'Image storage is unavailable on the server. Please contact the administrator.' });
+  }
+  if (error.message === 'Only image files are allowed.') {
+    return response.status(415).json({ message: error.message });
+  }
   response.status(error.message === 'SMTP configuration is missing.' ? 503 : 500).json({
     message: error.message === 'SMTP configuration is missing.'
       ? 'Email service is not configured yet.'
